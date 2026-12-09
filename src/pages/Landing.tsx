@@ -2,12 +2,26 @@ import { BadgeCheck, CalendarDays, CheckCircle2, ChevronRight, Link2, Lock, Sear
 import { go, useStore } from '../lib/store';
 import { TutorCard } from '../components/TutorCard';
 import { shortHash } from '../lib/ledger';
+import { fmtRange } from '../lib/format';
+
+/** Shown to signed-out visitors, who can't read the real ledger. */
+const EXAMPLE_CHAIN = [
+  { seq: 1, rating: 5, comment: 'Drew the recursion tree until it finally clicked.', prevHash: '0'.repeat(64), hash: '8f41c2d9e0a7b3c5d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4' },
+  { seq: 2, rating: 4, comment: 'Patient with my pointer bugs. Very clear.', prevHash: '8f41c2d9e0a7b3c5d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4', hash: '2b7e90a1c3d5e7f9a1b3c5d7e9f1a3b5c7d9e1f3a5b7c9d1e3f5a7b9c1d3e5f7' },
+  { seq: 3, rating: 5, comment: 'Free body diagrams first. Exactly what I needed.', prevHash: '2b7e90a1c3d5e7f9a1b3c5d7e9f1a3b5c7d9e1f3a5b7c9d1e3f5a7b9c1d3e5f7', hash: 'd04c6e8a0b2d4f6a8c0e2a4c6e8a0c2e4a6c8e0a2c4e6a8c0e2a4c6e8a0c2e46' },
+];
 
 export function Landing() {
   const { tutors, ledger, ratings, role } = useStore();
   const start = role ? 'request' : 'signin';
-  const sofia = tutors[0];
-  const recent = ledger.filter(e => e.type === 'review').slice(-3);
+  // Feature the best-rated tutor; fall back to the first one listed.
+  const featured = [...tutors].sort((a, b) => (ratings[b.id]?.avg ?? 0) - (ratings[a.id]?.avg ?? 0))[0];
+  const featuredCourse = featured?.coursework?.[0];
+  const featuredSlot = featured?.availability?.slice().sort()[0];
+  const reviewCount = Object.values(ratings).reduce((n, r) => n + r.count, 0);
+  const real = ledger.filter(e => e.type === 'review').slice(-3)
+    .map(e => ({ seq: e.seq, rating: Number(e.payload.rating), comment: String(e.payload.comment), prevHash: e.prevHash, hash: e.hash }));
+  const recent = real.length ? real : EXAMPLE_CHAIN;
   return (
     <>
       <section className="hero">
@@ -22,24 +36,24 @@ export function Landing() {
             </div>
             <div className="trust">
               <span className="avatars"><i>SM</i><i>DK</i><i>AP</i></span>
-              <span>{tutors.length} peer tutors · {ledger.filter(e => e.type === 'review').length} verified reviews <span className="tinyheart">♥</span></span>
+              <span>{tutors.length} peer tutors · {reviewCount} verified reviews <span className="tinyheart">♥</span></span>
             </div>
           </div>
           <div className="heroart">
-            <div className="floatinglabel"><Sparkles size={16} /> 92% match for CS 2400</div>
-            <div className="featurecard">
+            {featuredCourse && <div className="floatinglabel"><Sparkles size={16} /> Passed {featuredCourse.course}</div>}
+            {featured && <div className="featurecard">
               <div className="cardtop">
-                <span className="miniavatar">SM</span>
-                <div><strong>{sofia.name}</strong><small>CS 2400 · A with Prof. Lin</small></div>
+                <span className="miniavatar">{featured.initials}</span>
+                <div><strong>{featured.name}</strong><small>{featuredCourse ? `${featuredCourse.course}${featuredCourse.grade ? ` · ${featuredCourse.grade}` : ''}${featuredCourse.professor ? ` with ${featuredCourse.professor}` : ''}` : featured.major}</small></div>
                 <span className="verified"><CheckCircle2 size={15} /> Verified</span>
               </div>
               <div className="featureline" />
               <div className="featuremeta">
-                <span><Star size={15} fill="currentColor" /> {ratings[sofia.id]?.avg.toFixed(1)} · {ratings[sofia.id]?.count} reviews</span>
-                <span><CalendarDays size={15} /> Free Thu 3–5 PM</span>
+                <span><Star size={15} fill="currentColor" /> {ratings[featured.id] ? `${ratings[featured.id].avg.toFixed(1)} · ${ratings[featured.id].count} reviews` : 'New tutor'}</span>
+                {featuredSlot && <span><CalendarDays size={15} /> Free {featuredSlot.split('-')[0]} {fmtRange(Number(featuredSlot.split('-')[1]), Number(featuredSlot.split('-')[1]) + 1)}</span>}
               </div>
               <div className="cardbottom"><span><Lock size={13} /> Every review is linked to a confirmed session</span><span>↗</span></div>
-            </div>
+            </div>}
             <div className="decoration deco1">✳</div>
             <div className="decoration deco2">✦</div>
           </div>
@@ -77,8 +91,8 @@ export function Landing() {
             {recent.map((e, i) => (
               <div key={e.seq} className="minichain-item">
                 <div className="mc-block">
-                  <div className="mc-top"><span>#{e.seq}</span><span className="mc-stars">{'★'.repeat(Number(e.payload.rating))}</span></div>
-                  <p>“{String(e.payload.comment)}”</p>
+                  <div className="mc-top"><span>{real.length ? `#${e.seq}` : `Example #${e.seq}`}</span><span className="mc-stars">{'★'.repeat(e.rating)}</span></div>
+                  <p>“{e.comment}”</p>
                   <div className="mc-hash"><span>prev {shortHash(e.prevHash)}</span><span>hash {shortHash(e.hash)}</span></div>
                 </div>
                 {i < recent.length - 1 && <div className="mc-link"><Link2 size={16} /></div>}

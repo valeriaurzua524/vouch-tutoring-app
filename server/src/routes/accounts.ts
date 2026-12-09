@@ -169,6 +169,35 @@ export function accountRoutes(db: Db): Router {
     res.json((await db.query('SELECT code, subject, number, title, topics FROM courses ORDER BY code')).rows);
   });
 
+  /**
+   * Public list of tutors for the client: landing page, ledger filter, admin
+   * assignment. Same fields as GET /tutors/:id without the review list.
+   */
+  r.get('/tutors', async (_req, res) => {
+    const tutors = (await db.query(
+      `SELECT id, name, major, bio, modality, tags FROM users WHERE role = 'tutor' ORDER BY id`,
+    )).rows;
+    const courses = (await db.query(
+      `SELECT user_id, course_code, grade, professor FROM user_courses WHERE kind = 'completed' ORDER BY course_code`,
+    )).rows;
+    const blocks = (await db.query(
+      'SELECT user_id, day_of_week, start_min, end_min FROM availability_blocks ORDER BY day_of_week, start_min',
+    )).rows;
+    const reviews = await loadReviews(db);
+    res.json(
+      tutors.map((t) => ({
+        ...t,
+        courses: courses
+          .filter((c) => c.user_id === t.id)
+          .map((c) => ({ course_code: c.course_code, grade: c.grade, professor: c.professor })),
+        availability: blocks
+          .filter((b) => b.user_id === t.id)
+          .map((b) => ({ day_of_week: b.day_of_week, start_min: b.start_min, end_min: b.end_min })),
+        reputation: summarize(reviews.filter((rv) => rv.tutor_id === t.id)),
+      })),
+    );
+  });
+
   /** Public tutor profile with reputation. Every review carries its ledger position and hash. */
   r.get('/tutors/:id', auth(), async (req, res) => {
     const id = idParam(req);

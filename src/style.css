@@ -213,7 +213,7 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none!important}
 .hint{font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}.hint.ok{color:var(--g600);font-weight:700}
 .demohint{font-family:inherit;font-weight:500;color:#b39056;font-size:11px}
 .pill{font-size:10px;font-weight:800;padding:5px 9px;border-radius:20px;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
-.pill-open{background:#f1ecf8;color:#76619b}.pill-requested{background:var(--amberbg);color:var(--amber)}.pill-scheduled{background:var(--bluebg);color:var(--blue)}
+.pill-open{background:#f1ecf8;color:#76619b}.pill-requested{background:var(--amberbg);color:var(--amber)}.pill-accepted{background:var(--amberbg);color:var(--amber)}.pill-scheduled{background:var(--bluebg);color:var(--blue)}
 .pill-completed{background:#fff1dc;color:#a46d1b}.pill-attested{background:var(--g100);color:var(--g600)}.pill-declined,.pill-cancelled{background:#f3f3f1;color:#8a8f8b}
 .pill-dispute{background:var(--rosebg);color:var(--rose)}
 .lifecycle{list-style:none;display:flex;padding:0;margin:20px 0 4px;gap:0}
@@ -327,3 +327,10 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none!important}
 @media(max-width:680px){.mobileonly{display:inline-flex!important}.navright .textbtn{display:none}.steps.four{grid-template-columns:1fr}.mc-head{flex-wrap:wrap}.matchcard{padding:18px;gap:12px}.mc-rank{display:none}.requestsummary,.nextsession{flex-direction:column;align-items:flex-start}.formgrid.three{grid-template-columns:1fr}.profilehero{flex-direction:column;padding:24px}.addcw{grid-template-columns:1fr 1fr}.intake-foot{flex-direction:column;align-items:stretch}.summarybody{grid-template-columns:1fr}.lifecycle .steplabel{display:none}.assign{flex-direction:column;align-items:stretch}.quickask{flex-wrap:wrap}.verifyrow{flex-direction:column;align-items:flex-start}}
 .ns-body p.withicon{display:flex}
 .segmented{align-self:flex-start}
+
+/* API connection banner and sign-in password field */
+.apibanner{background:#fdf0e6;color:#7a3e0c;border-bottom:1px solid #f0d2b8;padding:10px 20px;font-size:14px;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap}
+.apibanner code{background:#fff6ee;border:1px solid #f0d2b8;border-radius:6px;padding:1px 6px;font-size:13px}
+.apibanner button{background:none;border:0;color:inherit;text-decoration:underline;cursor:pointer;font:inherit}
+.loadingrow{display:flex;align-items:center;gap:10px;color:var(--muted);padding:28px 4px}
+.tamperbtns button{min-width:0;white-space:normal}

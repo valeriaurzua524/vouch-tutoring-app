@@ -36,7 +36,8 @@ function actorOf(booking: BookingRow, userId: number): Actor | null {
 }
 
 const LIST_SQL = `
-  SELECT b.*, s.name AS student_name, t.name AS tutor_name, h.course_code, h.tags AS request_tags
+  SELECT b.*, s.name AS student_name, t.name AS tutor_name, h.course_code, h.tags AS request_tags,
+         h.description AS request_description, h.modality AS request_modality, t.modality AS tutor_modality
     FROM bookings b
     JOIN users s ON s.id = b.student_id
     JOIN users t ON t.id = b.tutor_id

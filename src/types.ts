@@ -1,6 +1,6 @@
 // Shared domain types for the Vouch UI.
-// These mirror the entities in the Architecture Specification (M1–M8) so the
-// backend team can return the same shapes from the real Express API.
+// The API returns its own row shapes; src/lib/api.ts maps them onto these so
+// the pages stay readable. Ids are the backend's numeric ids as strings.
 
 export type Role = 'student' | 'tutor' | 'admin';
 export type Day = 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat' | 'Sun';
@@ -18,7 +18,12 @@ export interface Coursework {
   course: string;
   grade: string;
   professor: string;
-  term: string;
+}
+
+/** A topic the student still needs to work on, recorded from a session summary (D7). */
+export interface Gap {
+  course: string;
+  tag: string;
 }
 
 export interface User {
@@ -39,22 +44,33 @@ export interface User {
   availability?: string[];
   /** Student: courses currently enrolled in. */
   enrolled?: string[];
-  /** Student: what helps them learn. */
-  preferences?: string[];
-  /** Tutor: active bookings, used for the load penalty. */
-  activeLoad?: number;
+  /** Topics left over from earlier session summaries. */
+  gaps?: Gap[];
 }
 
-/** Booking lifecycle from M5: request → accept → scheduled → completed → attested. */
-export type BookingStatus = 'open' | 'requested' | 'scheduled' | 'declined' | 'cancelled' | 'completed' | 'attested';
+/**
+ * Booking lifecycle as the UI shows it. Server states map as follows:
+ *   open       help request with no active booking (waiting for a match)
+ *   requested  booking sent, tutor has not answered
+ *   accepted   tutor accepted, student still has to confirm the time
+ *   scheduled  time confirmed, nobody has attested yet
+ *   completed  scheduled and one of the two has attested ("needs confirmation")
+ *   attested   both attested; the server state is "completed"
+ */
+export type BookingStatus = 'open' | 'requested' | 'accepted' | 'scheduled' | 'declined' | 'cancelled' | 'completed' | 'attested';
 
 export interface SessionSummary {
+  notes: string;
+  /** Topic tags. */
   covered: string[];
+  /** Topic tags. */
   gaps: string[];
 }
 
 export interface Booking {
+  /** Booking id, or "r<request id>" for an open request with no booking. */
   id: string;
+  requestId: string;
   studentId: string;
   /** Empty when the request waits in the Learning Center's manual-match queue. */
   tutorId: string;
@@ -64,6 +80,8 @@ export interface Booking {
   day: Day;
   start: number;
   end: number;
+  /** ISO instant of the session start; absent for an open request. */
+  startAt?: string;
   mode: string;
   notes: string;
   status: BookingStatus;
@@ -73,7 +91,7 @@ export interface Booking {
   disputed: boolean;
   createdAt: number;
   matchScore?: number;
-  /** Advisory AI summary; stored outside the ledger and never hashed. */
+  /** Advisory summary; stored outside the ledger and never hashed. */
   summary?: SessionSummary;
 }
 
@@ -84,7 +102,8 @@ export interface LedgerEntry {
   type: LedgerType;
   bookingId: string;
   tutorId: string;
-  payload: Record<string, string | number | string[]>;
+  /** Display fields derived from the stored payload (see api.ts toLedgerEntry). */
+  payload: Record<string, string | number | boolean>;
   ts: string;
   prevHash: string;
   hash: string;
@@ -94,14 +113,18 @@ export interface Dispute {
   id: string;
   bookingId: string;
   filedBy: string;
+  target: 'review' | 'session';
   reason: string;
   details: string;
   status: 'open' | 'resolved';
-  outcome?: string;
+  outcome?: 'upheld' | 'rejected';
+  note?: string;
   createdAt: number;
 }
 
 export interface HelpRequest {
+  /** Set once the request exists on the server. */
+  requestId?: string;
   raw: string;
   course: string;
   topic: string;

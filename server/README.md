@@ -73,6 +73,7 @@ Times of day are minutes after midnight in campus local time; `day_of_week` is
 | PUT | `/me/courses` | any | `{courses: [{course_code, kind: completed\|enrolled, grade?, professor?}]}` replaces the list |
 | GET / PUT | `/me/availability` | any | `{blocks: [{day_of_week, start_min, end_min}]}` recurring weekly |
 | GET | `/courses` | public | The ten-course catalog with topic tags |
+| GET | `/tutors` | public | Every tutor with completed courses, availability and reputation (no review list). Used by the client. |
 | GET | `/tutors/:id` | any | Public profile, reputation, and each review with its ledger position and hash |
 
 ### Requests and matching

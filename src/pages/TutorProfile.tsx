@@ -2,16 +2,17 @@ import { useState } from 'react';
 import { ArrowLeft, ChevronRight, GraduationCap, MapPin, ShieldCheck, Star, UserX, Video } from 'lucide-react';
 import type { VerifyResult } from '../types';
 import { courseByCode } from '../data/seed';
+import { topicLabel } from '../lib/format';
 import { go, useStore } from '../lib/store';
 import { AvailabilityGrid } from '../components/AvailabilityGrid';
 import { LedgerBlock } from '../components/LedgerBlock';
 import { Avatar, Empty, Stars, VerifyBanner, VerifyButton } from '../components/ui';
 
 export function TutorProfile({ id }: { id: string }) {
-  const { userById, ratings, ledger, role, setDraft, me } = useStore();
+  const { tutors, ratings, ledger, role, setDraft, me } = useStore();
   const [result, setResult] = useState<VerifyResult | null>(null);
   const [checking, setChecking] = useState<number | null>(null);
-  const t = userById(id);
+  const t = tutors.find(x => x.id === id);
   if (!t || t.role !== 'tutor') {
     return <main className="section page narrow"><Empty icon={<UserX size={36} />} title="Tutor not found"><button className="primary" onClick={() => go('')}>Go home</button></Empty></main>;
   }
@@ -22,7 +23,7 @@ export function TutorProfile({ id }: { id: string }) {
   const sessions = entries.filter(e => e.type === 'attestation').length;
 
   const requestWith = () => {
-    const c = t.coursework?.[0]?.course ?? 'CS 2400';
+    const c = me?.enrolled?.find(code => t.coursework?.some(x => x.course === code)) ?? t.coursework?.[0]?.course ?? 'CS 2400';
     setDraft({ raw: '', course: c, topic: '', tags: [], day: 'Thu', start: 15, end: 17, mode: 'Either', urgency: 'This week', notes: '' });
     go(role === 'student' ? 'request' : 'signin');
   };
@@ -51,11 +52,11 @@ export function TutorProfile({ id }: { id: string }) {
           <section className="panel">
             <div className="panelhead"><h2><GraduationCap size={18} /> Completed coursework</h2><span className="verifiedtag"><ShieldCheck size={13} /> Transcript verified</span></div>
             <table className="cwtable">
-              <thead><tr><th>Course</th><th>Grade</th><th>Professor</th><th>Term</th></tr></thead>
-              <tbody>{t.coursework?.map(c => <tr key={c.course}><td><strong>{c.course}</strong><small>{courseByCode(c.course)?.title}</small></td><td><span className="grade">{c.grade}</span></td><td>{c.professor}</td><td>{c.term}</td></tr>)}</tbody>
+              <thead><tr><th>Course</th><th>Grade</th><th>Professor</th></tr></thead>
+              <tbody>{t.coursework?.map(c => <tr key={c.course}><td><strong>{c.course}</strong><small>{courseByCode(c.course)?.title}</small></td><td><span className="grade">{c.grade || '—'}</span></td><td>{c.professor || '—'}</td></tr>)}</tbody>
             </table>
             <h4 className="subhead">Topics</h4>
-            <div className="tags">{t.topics?.map(x => <span key={x}>{x}</span>)}</div>
+            <div className="tags">{t.topics?.map(x => <span key={x}>{topicLabel(x)}</span>)}</div>
           </section>
           <section className="panel">
             <div className="panelhead"><h2>Weekly availability</h2><small className="muted">Campus time</small></div>
@@ -66,8 +67,9 @@ export function TutorProfile({ id }: { id: string }) {
         <div>
           <section className="panel">
             <div className="panelhead"><h2>Reputation record</h2></div>
+            {!role && <p className="muted small">Sign in with your campus account to read the reviews on this record.</p>}
             <div className="ratingdist">
-              <div className="rd-big"><strong>{r ? r.avg.toFixed(1) : '—'}</strong><Stars value={r?.avg ?? 0} /><small>{reviews.length} reviews</small></div>
+              <div className="rd-big"><strong>{r ? r.avg.toFixed(1) : '—'}</strong><Stars value={r?.avg ?? 0} /><small>{r?.count ?? 0} counted reviews</small></div>
               <div className="rd-bars">{dist.map((n, i) => <div key={i} className="rd-row"><span>{5 - i}</span><span className="rd-bar"><span style={{ width: reviews.length ? `${(n / reviews.length) * 100}%` : 0 }} /></span><small>{n}</small></div>)}</div>
             </div>
             <div className="verifyrow">

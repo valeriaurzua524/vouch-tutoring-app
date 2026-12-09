@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, CheckCircle2, ShieldAlert, ShieldCheck, Star, X } from 'lucide-react';
 import type { Booking, BookingStatus, LedgerEntry, User, VerifyResult } from '../types';
-import { verifyChain } from '../lib/ledger';
+import { useStore } from '../lib/store';
 
 export function Avatar({ user, size = 48 }: { user: Pick<User, 'initials' | 'color'>; size?: number }) {
   return (
@@ -38,20 +38,20 @@ export function StarInput({ value, onChange }: { value: number; onChange: (n: nu
 }
 
 const STATUS_LABEL: Record<BookingStatus, string> = {
-  open: 'Waiting for a match', requested: 'Awaiting tutor', scheduled: 'Scheduled', declined: 'Declined',
+  open: 'Waiting for a match', requested: 'Awaiting tutor', accepted: 'Confirm the time', scheduled: 'Scheduled', declined: 'Declined',
   cancelled: 'Cancelled', completed: 'Needs confirmation', attested: 'Attested',
 };
 export function StatusPill({ status }: { status: BookingStatus }) {
   return <span className={`pill pill-${status}`}>{STATUS_LABEL[status]}</span>;
 }
 
-/** Booking lifecycle stepper: request → accept → session → both confirm → review. */
+/** Booking lifecycle stepper: request → accept → time confirmed → both attest → review. */
 export function Lifecycle({ b }: { b: Booking }) {
-  const steps = ['Requested', 'Accepted', 'Session held', 'Both confirmed', 'Reviewed'];
+  const steps = ['Requested', 'Accepted', 'Scheduled', 'Both confirmed', 'Reviewed'];
   const reached =
     b.status === 'open' || b.status === 'requested' ? 1
-      : b.status === 'scheduled' ? 2
-        : b.status === 'completed' ? 3
+      : b.status === 'accepted' ? 2
+        : b.status === 'scheduled' || b.status === 'completed' ? 3
           : b.status === 'attested' ? (b.reviewed ? 5 : 4) : 1;
   if (b.status === 'declined' || b.status === 'cancelled') return null;
   return (
@@ -104,24 +104,30 @@ export function PageHead({ kicker, title, em, intro, children }: { kicker: strin
   );
 }
 
-/** Runs chain verification with a short visible walk, then shows the result. */
+/**
+ * Asks the server to verify the whole chain (GET /api/ledger/verify), then
+ * replays the walk over the entries on screen so people can watch it happen.
+ */
 export function VerifyButton({ chain, label = 'Verify chain', onResult, onStep, compact }: {
   chain: LedgerEntry[]; label?: string; compact?: boolean;
   onResult?: (r: VerifyResult) => void; onStep?: (seq: number | null) => void;
 }) {
+  const { verify } = useStore();
   const [busy, setBusy] = useState(false);
   const run = async () => {
     setBusy(true);
-    const delay = Math.max(8, Math.min(40, 1400 / Math.max(chain.length, 1)));
-    const r = await verifyChain(chain);
-    // Replay the walk visually up to the first break so people can watch it happen.
-    for (const e of chain.slice(0, r.ok ? chain.length : r.checked + 1)) { onStep?.(e.seq); await new Promise(res => setTimeout(res, delay)); }
+    const r = await verify();
+    if (r) {
+      const walk = chain.filter(e => r.ok || r.firstBreak === undefined || e.seq <= r.firstBreak).sort((a, b) => a.seq - b.seq);
+      const delay = Math.max(8, Math.min(40, 1400 / Math.max(walk.length, 1)));
+      for (const e of walk) { onStep?.(e.seq); await new Promise(res => setTimeout(res, delay)); }
+    }
     onStep?.(null);
     setBusy(false);
-    onResult?.(r);
+    if (r) onResult?.(r);
   };
   return (
-    <button className={compact ? 'outline small' : 'primary'} onClick={run} disabled={busy || !chain.length}>
+    <button className={compact ? 'outline small' : 'primary'} onClick={run} disabled={busy}>
       <ShieldCheck size={16} /> {busy ? 'Verifying…' : label}
     </button>
   );
@@ -132,7 +138,7 @@ export function VerifyBanner({ result, onClose }: { result: VerifyResult | null;
   return result.ok ? (
     <div className="verifybanner ok" role="status">
       <ShieldCheck size={22} />
-      <div><strong>Chain intact.</strong> All {result.checked} entries were re-hashed and every link matches. Nothing has been edited or removed.</div>
+      <div><strong>Chain intact.</strong> The server re-hashed all {result.checked} entries and every link matches. Nothing has been edited or removed.</div>
       {onClose && <button aria-label="Dismiss" onClick={onClose}><X size={16} /></button>}
     </div>
   ) : (

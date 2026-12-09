@@ -1,18 +1,39 @@
-import { useMemo, useState } from 'react';
-import { CalendarDays, ChevronRight, Info, Pencil, SearchX, ShieldCheck, Sparkles, Star, Users } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CalendarDays, ChevronRight, Info, Loader2, Pencil, SearchX, ShieldCheck, Sparkles, Star, Users } from 'lucide-react';
 import type { Day, User } from '../types';
 import { DAY_NAMES, DAYS } from '../data/seed';
-import { rankTutors, WEIGHTS, type MatchResult } from '../lib/matching';
-import { fmtHour, fmtRange, pct } from '../lib/format';
+import { api } from '../lib/api';
+import { toMatch, WEIGHTS, type MatchResult } from '../lib/matching';
+import { fmtHour, fmtRange, pct, topicLabel } from '../lib/format';
 import { go, useStore } from '../lib/store';
 import { AvailabilityGrid } from '../components/AvailabilityGrid';
 import { Avatar, Empty, Modal, PageHead } from '../components/ui';
 
 export function Matches() {
-  const { draft, tutors, ratings } = useStore();
+  const { draft, tutors, submitRequest } = useStore();
   const [booking, setBooking] = useState<MatchResult | null>(null);
   const [why, setWhy] = useState(false);
-  const results = useMemo(() => (draft ? rankTutors(draft, tutors, ratings) : []), [draft, tutors, ratings]);
+  const [results, setResults] = useState<MatchResult[] | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!draft) return;
+    let live = true;
+    (async () => {
+      setError('');
+      try {
+        // A draft without a server id (e.g. started from a tutor profile) is saved first.
+        const id = draft.requestId ?? (await submitRequest(draft));
+        if (!id) { if (live) setError('Your request couldn’t be saved. Go back and try again.'); return; }
+        const out = await api.matches(id);
+        if (live) setResults(out.matches.map(m => toMatch(m, tutors.find(t => t.id === String(m.tutor_id)), draft)));
+      } catch (err) {
+        if (live) setError(err instanceof Error ? err.message : 'Couldn’t load matches.');
+      }
+    })();
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft?.requestId]);
 
   if (!draft) {
     return (
@@ -37,14 +58,14 @@ export function Matches() {
             <span><CalendarDays size={14} /> {DAY_NAMES[draft.day]} {fmtRange(draft.start, draft.end)}</span>
             <span>{draft.mode}</span>
             <span>{draft.urgency}</span>
-            {draft.tags.map(t => <span key={t} className="rs-tag">{t}</span>)}
+            {draft.tags.map(t => <span key={t} className="rs-tag">{topicLabel(t)}</span>)}
           </div>
         </div>
         <button className="outline small" onClick={() => go('request')}><Pencil size={14} /> Edit request</button>
       </div>
 
       <div className="resultshead">
-        <strong>{results.length} tutors ranked</strong>
+        <strong>{results ? `${results.length} tutor${results.length === 1 ? '' : 's'} ranked` : 'Ranking tutors…'}</strong>
         <button className="textlink" onClick={() => setWhy(!why)}><Info size={15} /> How is this scored?</button>
       </div>
       {why && (
@@ -52,18 +73,25 @@ export function Matches() {
           <p><strong>Score = </strong>
             <span className="w c1">40% course match</span> + <span className="w c2">30% availability overlap</span> + <span className="w c3">20% topic overlap</span> + <span className="w c4">10% rating</span> − <span className="w c5">10% current load</span>
           </p>
-          <p className="muted small">Course match is 100% for the same course, 60% for a nearby course in the same subject. Availability is how much of your window the tutor is free for. The load penalty spreads requests so a few popular tutors don’t get swamped. AI only writes the explanation sentence; it never changes the rank.</p>
+          <p className="muted small">Course match is 100% for the same course, 60% for a nearby course in the same subject. Availability is how much of your window the tutor is free for. Rating is the verified average mapped onto 0–1 (tutors with no reviews get the midpoint). The load penalty spreads requests so a few popular tutors don’t get swamped. The server computes every number here; no AI is involved in the rank.</p>
         </div>
       )}
 
-      {results.length === 0 ? (
-        <Empty icon={<Users size={38} />} title="No tutors cover this course yet">
-          <p>Send it to the Learning Center and a coordinator will find someone.</p>
+      {error ? (
+        <Empty icon={<SearchX size={38} />} title="Couldn’t load matches">
+          <p>{error}</p>
           <button className="primary" onClick={() => go('request')}>Back to request</button>
+        </Empty>
+      ) : !results ? (
+        <div className="loadingrow" role="status"><Loader2 size={18} className="spin" /> Scoring every eligible tutor…</div>
+      ) : results.length === 0 ? (
+        <Empty icon={<Users size={38} />} title="No tutors cover this course yet">
+          <p>Your request is saved, so the Learning Center can see it and match you by hand.</p>
+          <button className="primary" onClick={() => go('sessions')}>See my requests</button>
         </Empty>
       ) : (
         <ol className="matchlist">
-          {results.map((m, i) => <MatchCard key={m.tutor.id} m={m} rank={i + 1} onBook={() => setBooking(m)} />)}
+          {results.map(m => <MatchCard key={m.tutor.id} m={m} rank={m.rank} onBook={() => setBooking(m)} />)}
         </ol>
       )}
 
@@ -77,11 +105,11 @@ function MatchCard({ m, rank, onBook }: { m: MatchResult; rank: number; onBook: 
   const [open, setOpen] = useState(rank === 1);
   const t = m.tutor;
   const r = ratings[t.id];
-  const bars: [string, number, number, string][] = [
-    ['Course match', m.parts.course, WEIGHTS.course, 'c1'],
-    ['Availability overlap', m.parts.availability, WEIGHTS.availability, 'c2'],
-    ['Topic overlap', m.parts.tags, WEIGHTS.tags, 'c3'],
-    ['Rating', m.parts.rating, WEIGHTS.rating, 'c4'],
+  const bars: [string, number, number, string, string][] = [
+    ['Course match', m.parts.course, WEIGHTS.course, 'c1', m.details.course],
+    ['Availability overlap', m.parts.availability, WEIGHTS.availability, 'c2', m.details.availability],
+    ['Topic overlap', m.parts.tags, WEIGHTS.tags, 'c3', m.details.tags],
+    ['Rating', m.parts.rating, WEIGHTS.rating, 'c4', m.details.rating],
   ];
   return (
     <li className={`matchcard ${rank === 1 ? 'top' : ''}`}>
@@ -102,22 +130,22 @@ function MatchCard({ m, rank, onBook }: { m: MatchResult; rank: number; onBook: 
         <p className="explanation"><Sparkles size={14} /> {m.explanation}</p>
         {open && (
           <div className="breakdown">
-            {bars.map(([label, v, w, c]) => (
-              <div className="bd-row" key={label}>
+            {bars.map(([label, v, w, c, detail]) => (
+              <div className="bd-row" key={label} title={detail}>
                 <span className="bd-label">{label}</span>
                 <span className="bd-bar"><span className={c} style={{ width: pct(v) }} /></span>
                 <span className="bd-val">{pct(v)} × {w.toFixed(2)} = <strong>+{(v * w * 100).toFixed(0)}</strong></span>
               </div>
             ))}
-            <div className="bd-row">
+            <div className="bd-row" title={m.details.load}>
               <span className="bd-label">Current load</span>
               <span className="bd-bar"><span className="c5" style={{ width: pct(m.parts.load) }} /></span>
-              <span className="bd-val">{t.activeLoad ?? 0} active × 0.10 = <strong className="neg">−{(m.parts.load * WEIGHTS.load * 100).toFixed(0)}</strong></span>
+              <span className="bd-val">{pct(m.parts.load)} × 0.10 = <strong className="neg">−{(m.parts.load * WEIGHTS.load * 100).toFixed(0)}</strong></span>
             </div>
           </div>
         )}
         <div className="mc-foot">
-          <div className="tags">{m.matchedTags.map(x => <span key={x}>{x}</span>)}{t.coursework?.slice(0, 2).map(c => <span key={c.course} className="muted">{c.course} · {c.grade}</span>)}</div>
+          <div className="tags">{m.matchedTags.map(x => <span key={x}>{topicLabel(x)}</span>)}{t.coursework?.slice(0, 2).map(c => <span key={c.course} className="muted">{c.course} · {c.grade}</span>)}</div>
           <div className="mc-actions">
             <button className="textlink" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'} breakdown</button>
             <button className="outline small" onClick={() => go(`tutor/${t.id}`)}>Profile</button>
@@ -131,23 +159,23 @@ function MatchCard({ m, rank, onBook }: { m: MatchResult; rank: number; onBook: 
 
 function BookModal({ m, onClose }: { m: MatchResult; onClose: () => void }) {
   const { draft, me, requestSession, toast } = useStore();
+  const [busy, setBusy] = useState(false);
   const t: User = m.tutor;
   const free = new Set(t.availability);
   const tutorDays = DAYS.filter(d => [...free].some(k => k.startsWith(d + '-')));
   const firstCovered = m.coveredHours[0];
-  const [day, setDay] = useState<Day>(firstCovered !== undefined ? draft!.day : tutorDays[0]);
+  const [day, setDay] = useState<Day>(firstCovered !== undefined ? draft!.day : tutorDays[0] ?? draft!.day);
   const hoursFor = (d: Day) => [...free].filter(k => k.startsWith(d + '-')).map(k => Number(k.split('-')[1])).sort((a, b) => a - b);
-  const [start, setStart] = useState<number>(firstCovered ?? hoursFor(day)[0]);
+  const [start, setStart] = useState<number | undefined>(firstCovered ?? hoursFor(day)[0]);
   const [len, setLen] = useState(1);
-  const canTwo = free.has(`${day}-${start + 1}`);
-  const [note, setNote] = useState(draft!.notes);
+  const canTwo = start !== undefined && free.has(`${day}-${start + 1}`);
 
-  const send = () => {
-    requestSession({
-      studentId: me!.id, tutorId: t.id, course: draft!.course, topic: draft!.topic, tags: draft!.tags, day, start,
-      end: start + (canTwo ? len : 1), mode: draft!.mode === 'Either' ? (t.modality === 'Online' ? 'Online' : 'In person') : draft!.mode,
-      notes: note, matchScore: m.score,
-    });
+  const send = async () => {
+    if (!draft?.requestId || start === undefined) return;
+    setBusy(true);
+    const ok = await requestSession(draft.requestId, t.id, day, start, canTwo ? len : 1);
+    setBusy(false);
+    if (!ok) return;
     toast(`Request sent to ${t.name.split(' ')[0]}! You’ll see it in My sessions.`);
     onClose();
     go('sessions');
@@ -171,7 +199,7 @@ function BookModal({ m, onClose }: { m: MatchResult; onClose: () => void }) {
             </select>
           </label>
           <label>Start time
-            <select value={start} onChange={e => setStart(Number(e.target.value))}>
+            <select value={start ?? ''} onChange={e => setStart(Number(e.target.value))}>
               {hoursFor(day).map(h => <option key={h} value={h}>{fmtHour(h)}</option>)}
             </select>
           </label>
@@ -181,13 +209,15 @@ function BookModal({ m, onClose }: { m: MatchResult; onClose: () => void }) {
               <button type="button" className={len === 2 && canTwo ? 'on' : ''} disabled={!canTwo} onClick={() => setLen(2)}>2 hours</button>
             </div>
           </label>
-          <label>Message to {t.name.split(' ')[0]} <small className="optional">Optional</small>
-            <textarea rows={3} value={note} onChange={e => setNote(e.target.value)} placeholder="Say hi and share what you’ve tried so far." />
-          </label>
-          <div className="booksummary">
-            <CalendarDays size={16} /> {DAY_NAMES[day]}, {fmtRange(start, start + (canTwo ? len : 1))}
-          </div>
-          <button className="primary full" onClick={send}>Send request <ChevronRight size={17} /></button>
+          {draft!.notes && <p className="small muted">Your note goes with the request: “{draft!.notes}”</p>}
+          {start === undefined ? (
+            <p className="fielderror">{t.name.split(' ')[0]} hasn’t listed any free hours yet.</p>
+          ) : (
+            <div className="booksummary">
+              <CalendarDays size={16} /> {DAY_NAMES[day]}, {fmtRange(start, start + (canTwo ? len : 1))} · next one coming up
+            </div>
+          )}
+          <button className="primary full" onClick={send} disabled={busy || start === undefined}>{busy ? 'Sending…' : <>Send request <ChevronRight size={17} /></>}</button>
           <small className="disclaimer">{t.name.split(' ')[0]} can accept or decline. Nothing is charged in this prototype.</small>
         </div>
       </div>

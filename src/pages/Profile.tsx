@@ -2,25 +2,29 @@ import { useState } from 'react';
 import { CalendarClock, GraduationCap, Plus, Save, Trash2, UserRound } from 'lucide-react';
 import type { Coursework, Modality, User } from '../types';
 import { COURSES, courseByCode } from '../data/seed';
+import { topicLabel } from '../lib/format';
 import { useStore } from '../lib/store';
 import { AvailabilityGrid } from '../components/AvailabilityGrid';
 import { Avatar, PageHead } from '../components/ui';
 
 const GRADES = ['A', 'A-', 'B+', 'B', 'B-'];
-const PREFS = ['Worked examples', 'Practice problems', 'Whiteboard', 'Concept first', 'Quiet space', 'Step-by-step'];
 
 export function Profile() {
   const { me, role, updateUser, toast } = useStore();
   const [u, setU] = useState<User>(me!);
   const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
   const isTutor = role === 'tutor';
   const edit = (patch: Partial<User>) => { setU(x => ({ ...x, ...patch })); setDirty(true); };
-  const [newCw, setNewCw] = useState<Coursework>({ course: 'CS 3310', grade: 'A', professor: '', term: 'Spring 2026' });
+  const [newCw, setNewCw] = useState<Coursework>({ course: COURSES[0]?.code ?? 'CS 3310', grade: 'A', professor: '' });
 
   const allTopics = [...new Set((isTutor ? u.coursework?.map(c => c.course) : u.enrolled)?.flatMap(c => courseByCode(c)?.topics ?? []) ?? [])];
-  const save = () => {
+  const save = async () => {
     if (isTutor && !u.coursework?.length) return toast('Add at least one completed course.');
-    updateUser(u);
+    setSaving(true);
+    const ok = await updateUser(u);
+    setSaving(false);
+    if (!ok) return;
     setDirty(false);
     toast('Profile saved. Matches will use your new details.');
   };
@@ -36,7 +40,7 @@ export function Profile() {
     <main className="section page">
       <PageHead kicker={isTutor ? 'WHAT YOU OFFER' : 'YOUR PROFILE'} title={isTutor ? 'Courses &' : 'About'} em={isTutor ? 'availability.' : 'you.'}
         intro={isTutor ? 'Matching ranks you on courses you’ve passed, the topics you cover and when you’re free. Keep these current.' : 'Your enrolled courses and free time make your matches better.'}>
-        <button className="primary" onClick={save} disabled={!dirty}><Save size={16} /> {dirty ? 'Save changes' : 'Saved'}</button>
+        <button className="primary" onClick={save} disabled={!dirty || saving}><Save size={16} /> {saving ? 'Saving…' : dirty ? 'Save changes' : 'Saved'}</button>
       </PageHead>
 
       <div className="profilegrid">
@@ -50,7 +54,7 @@ export function Profile() {
             {isTutor && (
               <>
                 <label className="field">Short bio
-                  <textarea rows={3} maxLength={200} value={u.bio} onChange={e => edit({ bio: e.target.value })} />
+                  <textarea rows={3} maxLength={1000} value={u.bio} onChange={e => edit({ bio: e.target.value })} />
                 </label>
                 <label className="field">I tutor
                   <div className="segmented">
@@ -68,13 +72,6 @@ export function Profile() {
                     return <button key={c.code} type="button" className={on ? 'on' : ''} aria-pressed={on} onClick={() => edit({ enrolled: on ? u.enrolled!.filter(x => x !== c.code) : [...(u.enrolled ?? []), c.code] })}>{c.code}</button>;
                   })}
                 </div>
-                <h4 className="subhead">What helps you learn</h4>
-                <div className="tags selectable">
-                  {PREFS.map(p => {
-                    const on = u.preferences?.includes(p);
-                    return <button key={p} type="button" className={on ? 'on' : ''} aria-pressed={on} onClick={() => edit({ preferences: on ? u.preferences!.filter(x => x !== p) : [...(u.preferences ?? []), p] })}>{p}</button>;
-                  })}
-                </div>
               </>
             )}
           </section>
@@ -83,12 +80,12 @@ export function Profile() {
             <section className="panel">
               <div className="panelhead"><h2><GraduationCap size={18} /> Completed coursework</h2></div>
               <table className="cwtable editable">
-                <thead><tr><th>Course</th><th>Grade</th><th>Professor</th><th>Term</th><th /></tr></thead>
+                <thead><tr><th>Course</th><th>Grade</th><th>Professor</th><th /></tr></thead>
                 <tbody>
                   {u.coursework?.map(c => (
                     <tr key={c.course}>
                       <td><strong>{c.course}</strong><small>{courseByCode(c.course)?.title}</small></td>
-                      <td><span className="grade">{c.grade}</span></td><td>{c.professor}</td><td>{c.term}</td>
+                      <td><span className="grade">{c.grade || '—'}</span></td><td>{c.professor || '—'}</td>
                       <td><button className="iconbtn" aria-label={`Remove ${c.course}`} onClick={() => edit({ coursework: u.coursework!.filter(x => x.course !== c.course), topics: u.topics?.filter(t => !courseByCode(c.course)?.topics.includes(t)) })}><Trash2 size={15} /></button></td>
                     </tr>
                   ))}
@@ -98,7 +95,6 @@ export function Profile() {
                 <select aria-label="Course" value={newCw.course} onChange={e => setNewCw({ ...newCw, course: e.target.value })}>{COURSES.map(c => <option key={c.code}>{c.code}</option>)}</select>
                 <select aria-label="Grade" value={newCw.grade} onChange={e => setNewCw({ ...newCw, grade: e.target.value })}>{GRADES.map(g => <option key={g}>{g}</option>)}</select>
                 <input aria-label="Professor" placeholder="Professor" value={newCw.professor} onChange={e => setNewCw({ ...newCw, professor: e.target.value })} />
-                <input aria-label="Term" placeholder="Term" value={newCw.term} onChange={e => setNewCw({ ...newCw, term: e.target.value })} />
                 <button className="outline small" onClick={addCourse}><Plus size={15} /> Add</button>
               </div>
               <p className="small muted">Grades are checked against your transcript by the Learning Center before your profile goes live.</p>
@@ -106,7 +102,7 @@ export function Profile() {
               <div className="tags selectable">
                 {allTopics.map(t => {
                   const on = u.topics?.includes(t);
-                  return <button key={t} type="button" className={on ? 'on' : ''} aria-pressed={on} onClick={() => edit({ topics: on ? u.topics!.filter(x => x !== t) : [...(u.topics ?? []), t] })}>{t}</button>;
+                  return <button key={t} type="button" className={on ? 'on' : ''} aria-pressed={on} onClick={() => edit({ topics: on ? u.topics!.filter(x => x !== t) : [...(u.topics ?? []), t] })}>{topicLabel(t)}</button>;
                 })}
               </div>
             </section>

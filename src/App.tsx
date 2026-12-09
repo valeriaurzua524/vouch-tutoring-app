@@ -22,7 +22,7 @@ const GUARDS: Record<string, Role[]> = {
 };
 
 export function App() {
-  const { role, notice } = useStore();
+  const { role, notice, offline, reload } = useStore();
   const [parts] = useRoute();
   const [page = '', sub = ''] = parts;
   const allowed = !GUARDS[page] || (role !== null && GUARDS[page].includes(role));
@@ -47,6 +47,12 @@ export function App() {
   return (
     <>
       <button className="skiplink" onClick={() => document.getElementById('main')?.focus()}>Skip to content</button>
+      {offline && (
+        <div className="apibanner" role="alert">
+          <span>Can’t reach the Vouch API. Start it with <code>cd server &amp;&amp; npm run dev</code>, then</span>
+          <button onClick={() => reload()}>try again</button>
+        </div>
+      )}
       <Nav path={parts.join('/')} />
       <div id="main" tabIndex={-1}>{view}</div>
       <Footer />

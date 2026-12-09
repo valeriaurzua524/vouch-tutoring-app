@@ -26,11 +26,11 @@ export function LedgerBlock({ e, state, showTutor = true }: { e: LedgerEntry; st
             <>
               <span className="lb-stars">{Array.from({ length: Number(p.rating) }, (_, i) => <Star key={i} size={13} fill="currentColor" />)}</span>
               <span>“{String(p.comment)}”</span>
-              <small>{String(p.reviewer)} · {String(p.course)}</small>
+              <small>{String(p.reviewer)} · {String(p.course)}{p.retracted ? ' · retracted after an upheld dispute' : ''}</small>
             </>
           )}
           {e.type === 'attestation' && <span>{String(p.course)} session confirmed by student and tutor · {String(p.durationMin)} min</span>}
-          {e.type === 'dispute' && <span>{String(p.reason)} · filed by {String(p.filedBy)}</span>}
+          {e.type === 'dispute' && <span>{String(p.reason)} · about the {String(p.target)} · filed by the {String(p.filedBy)}</span>}
           {e.type === 'resolution' && <span>{String(p.outcome)}</span>}
         </div>
         <div className="lb-hashes">

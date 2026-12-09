@@ -1,200 +1,307 @@
-// Mock API + app state. Every exported action matches an endpoint the backend
-// team will provide (see README "Backend hand-off"). Until then, state lives in
-// localStorage so the prototype survives a page refresh.
+// App state, loaded from the Vouch API (server/). Each action calls one or two
+// endpoints and then reloads what the signed-in user can see, so the screens
+// always show the server's version of the data. See README "Backend wiring".
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { Booking, Dispute, HelpRequest, LedgerEntry, Role, User } from '../types';
-import { SEED_BOOKINGS, SEED_DISPUTES, SEED_USERS, seedLedgerDrafts } from '../data/seed';
-import { appendEntry, buildChain } from './ledger';
+import type { Booking, Dispute, HelpRequest, LedgerEntry, Role, User, VerifyResult } from '../types';
+import { DEFAULT_DEMO, DEMO_PASSWORD, setCourses } from '../data/seed';
+import {
+  api, ApiError, getToken, joinDescription, MODALITY_OUT, REQUEST_MODALITY_OUT, requestAsBooking, setToken, setUnauthorizedHandler,
+  toBooking, toCourse, toDispute, toLedger, toUser, toVerify,
+  type ApiBookingDetail, type ApiStats, type ApiUserCourse,
+} from './api';
+import { dowOf, keysToBlocks, nextOccurrence } from './time';
 
-const STORAGE_KEY = 'vouch_ui_state_v1';
+const DRAFT_KEY = 'vouch_draft';
 
-interface State {
-  role: Role | null;
-  userIds: Record<Role, string>;
-  users: User[];
+interface Data {
+  me: User | null;
+  /** Every tutor, from the public GET /tutors. */
+  tutors: User[];
+  /** Other people we know a name for: students on my bookings, or everyone for an admin. */
+  people: Record<string, User>;
   bookings: Booking[];
   ledger: LedgerEntry[];
-  /** Copy of the ledger taken before a tamper demo, so the admin can restore it. */
-  ledgerBackup: LedgerEntry[] | null;
   disputes: Dispute[];
-  draft: HelpRequest | null;
+  ratings: Record<string, { avg: number; count: number }>;
+  stats: ApiStats | null;
 }
 
-interface Store extends State {
+const EMPTY: Data = { me: null, tutors: [], people: {}, bookings: [], ledger: [], disputes: [], ratings: {}, stats: null };
+
+interface Store extends Data {
   ready: boolean;
-  me: User | null;
+  /** Set when the API could not be reached; the banner in App shows it. */
+  offline: string;
+  role: Role | null;
   userById: (id: string) => User | undefined;
-  tutors: User[];
-  ratings: Record<string, { avg: number; count: number }>;
+  draft: HelpRequest | null;
   notice: string;
   toast: (msg: string) => void;
-  signIn: (role: Role, userId?: string) => void;
+  /** Reloads everything the signed-in user can see. */
+  reload: () => Promise<void>;
+  /** Throws on a wrong password so the form can show it inline. */
+  signIn: (email: string, password: string) => Promise<User>;
+  signInDemo: (role: Role, email?: string) => Promise<User | null>;
   signOut: () => void;
-  updateUser: (u: User) => void;
+  updateUser: (u: User) => Promise<boolean>;
   setDraft: (r: HelpRequest | null) => void;
-  requestSession: (b: Omit<Booking, 'id' | 'status' | 'studentConfirmed' | 'tutorConfirmed' | 'reviewed' | 'disputed' | 'createdAt'>) => Booking;
-  respond: (id: string, accept: boolean) => void;
-  cancel: (id: string) => void;
-  confirmSession: (id: string) => Promise<void>;
-  submitReview: (id: string, rating: number, comment: string, tags: string[]) => Promise<void>;
-  fileDispute: (bookingId: string, reason: string, details: string) => Promise<void>;
-  resolveDispute: (id: string, outcome: string) => Promise<void>;
-  assignTutor: (bookingId: string, tutorId: string, score: number) => void;
-  tamper: (seq: number, mode: 'edit' | 'delete') => void;
-  restoreLedger: () => void;
-  resetDemo: () => Promise<void>;
+  /** Saves the request on the server (replacing an earlier open one) and returns its id. */
+  submitRequest: (r: HelpRequest) => Promise<string | null>;
+  requestSession: (requestId: string, tutorId: string, day: HelpRequest['day'], start: number, hours: number) => Promise<boolean>;
+  respond: (id: string, accept: boolean) => Promise<boolean>;
+  confirmTime: (id: string) => Promise<boolean>;
+  cancel: (b: Booking) => Promise<boolean>;
+  confirmSession: (id: string) => Promise<'waiting' | 'attested' | null>;
+  submitReview: (id: string, rating: number, comment: string) => Promise<boolean>;
+  writeSummary: (id: string, notes: string) => Promise<boolean>;
+  fileDispute: (bookingId: string, target: 'review' | 'session', reason: string, details: string) => Promise<boolean>;
+  resolveDispute: (id: string, outcome: 'upheld' | 'rejected', note: string) => Promise<boolean>;
+  assignTutor: (b: Booking, tutorId: string) => Promise<boolean>;
+  verify: () => Promise<VerifyResult | null>;
+  /** Demo only: rewrite a ledger entry behind the database's back. */
+  tamper: (seq: number, mode: 'blocked' | 'bypass') => Promise<string | null>;
+  restoreLedger: () => Promise<boolean>;
+  tampered: boolean;
 }
 
 const Ctx = createContext<Store | null>(null);
 
-async function freshState(): Promise<State> {
-  return {
-    role: null,
-    userIds: { student: 's1', tutor: 't1', admin: 'a1' },
-    users: SEED_USERS,
-    bookings: SEED_BOOKINGS,
-    ledger: await buildChain(seedLedgerDrafts()),
-    ledgerBackup: null,
-    disputes: SEED_DISPUTES,
-    draft: null,
-  };
+function loadDraft(): HelpRequest | null {
+  try { return JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null'); } catch { return null; }
 }
 
-const MOCK_SUMMARY = {
-  covered: ['Walked through the core idea with a worked example', 'Solved two practice problems together'],
-  gaps: ['Edge cases on harder exam-style questions'],
-};
-
 export function StoreProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<State | null>(null);
+  const [data, setData] = useState<Data>(EMPTY);
+  const [ready, setReady] = useState(false);
+  const [offline, setOffline] = useState('');
+  const [draft, setDraftState] = useState<HelpRequest | null>(loadDraft);
   const [notice, setNotice] = useState('');
-  const ref = useRef<State | null>(null);
-  ref.current = state;
+  const [tampered, setTampered] = useState(false);
   const timer = useRef<number | undefined>(undefined);
-
-  useEffect(() => {
-    let saved: State | null = null;
-    try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch { saved = null; }
-    if (saved?.ledger?.length) setState(saved);
-    else freshState().then(setState);
-  }, []);
-
-  useEffect(() => {
-    if (!state) return;
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch { /* storage unavailable: keep in memory */ }
-  }, [state]);
+  const dataRef = useRef(data);
+  dataRef.current = data;
 
   const toast = useCallback((msg: string) => {
     setNotice(msg);
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setNotice(''), 3800);
+    timer.current = window.setTimeout(() => setNotice(''), 4200);
   }, []);
 
-  const patch = (fn: (s: State) => Partial<State>) => setState(s => (s ? { ...s, ...fn(s) } : s));
-  const patchBooking = (id: string, fn: (b: Booking) => Partial<Booking>) =>
-    patch(s => ({ bookings: s.bookings.map(b => (b.id === id ? { ...b, ...fn(b) } : b)) }));
+  const setDraft = useCallback((r: HelpRequest | null) => {
+    setDraftState(r);
+    try { r ? sessionStorage.setItem(DRAFT_KEY, JSON.stringify(r)) : sessionStorage.removeItem(DRAFT_KEY); } catch { /* storage unavailable */ }
+  }, []);
 
-  const append = async (draft: Omit<LedgerEntry, 'seq' | 'prevHash' | 'hash'>) => {
-    const chain = ref.current!.ledger;
-    const entry = await appendEntry(chain, draft);
-    patch(s => ({ ledger: [...s.ledger, entry] }));
-    return entry;
-  };
+  const fail = useCallback((err: unknown) => {
+    const msg = err instanceof Error ? err.message : 'Something went wrong';
+    if (err instanceof ApiError && err.status === 0) setOffline(msg);
+    toast(msg);
+  }, [toast]);
 
-  const store = useMemo<Store | null>(() => {
-    if (!state) return null;
-    const userById = (id: string) => state.users.find(u => u.id === id);
-    const me = state.role ? userById(state.userIds[state.role]) ?? null : null;
-    const ratings: Record<string, { avg: number; count: number }> = {};
-    for (const e of state.ledger) {
-      if (e.type !== 'review') continue;
-      const r = ratings[e.tutorId] ?? { avg: 0, count: 0 };
-      const total = r.avg * r.count + Number(e.payload.rating);
-      ratings[e.tutorId] = { count: r.count + 1, avg: total / (r.count + 1) };
+  /** Public data: the catalog and the tutor list. */
+  const loadPublic = useCallback(async () => {
+    const [courses, tutors] = await Promise.all([api.courses(), api.tutors()]);
+    setCourses(courses.map(toCourse));
+    const ratings: Data['ratings'] = {};
+    for (const t of tutors) if (t.reputation.rating_count > 0 && t.reputation.rating_avg !== null) ratings[String(t.id)] = { avg: t.reputation.rating_avg, count: t.reputation.rating_count };
+    return { tutors: tutors.map(t => toUser({ ...t, role: 'tutor' })), ratings };
+  }, []);
+
+  const reload = useCallback(async () => {
+    try {
+      const pub = await loadPublic();
+      setOffline('');
+      if (!getToken()) {
+        setData({ ...EMPTY, ...pub });
+        return;
+      }
+      const [meRaw, avail] = await Promise.all([api.me(), api.availability()]);
+      const me = toUser({ ...meRaw, availability: avail.blocks });
+      const isAdmin = me.role === 'admin';
+      const [rows, requests, disputes, ledgerRows, adminUsers, stats] = await Promise.all([
+        api.bookings(), api.requests(), api.disputes(), api.ledger(),
+        isAdmin ? api.adminUsers() : Promise.resolve([]), isAdmin ? api.adminStats() : Promise.resolve(null),
+      ]);
+      // The list leaves out attestations, the review and the summary: fetch them for sessions that have them.
+      const details = new Map<number, ApiBookingDetail>();
+      await Promise.all(rows.filter(b => b.state === 'scheduled' || b.state === 'completed').map(async b => {
+        details.set(b.id, await api.booking(String(b.id)));
+      }));
+
+      const people: Record<string, User> = {};
+      for (const u of adminUsers) people[String(u.id)] = toUser(u);
+      for (const b of rows) {
+        people[String(b.student_id)] ??= toUser({ id: b.student_id, name: b.student_name, role: 'student' });
+        people[String(b.tutor_id)] ??= toUser({ id: b.tutor_id, name: b.tutor_name, role: 'tutor' });
+      }
+      for (const r of requests) if (r.student_name) people[String(r.student_id)] ??= toUser({ id: r.student_id, name: r.student_name });
+      for (const t of pub.tutors) people[t.id] = t;
+      people[me.id] = me;
+
+      const disputed = new Set(disputes.map(d => d.booking_id));
+      const bookings = [
+        ...requests.filter(r => r.status === 'open').map(requestAsBooking),
+        ...rows.map(b => toBooking(b, details.get(b.id), disputed)),
+      ].sort((a, b) => b.createdAt - a.createdAt);
+
+      setData({
+        ...pub, me, people, bookings, stats,
+        disputes: disputes.map(toDispute),
+        ledger: toLedger(ledgerRows, id => people[String(id)]?.name),
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return; // handled by the unauthorized handler
+      fail(err);
     }
-    const nowIso = () => new Date().toISOString();
+  }, [fail, loadPublic]);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setToken(null);
+      setData(d => ({ ...EMPTY, tutors: d.tutors, ratings: d.ratings }));
+      toast('Your session ended. Please sign in again.');
+      go('signin');
+    });
+    reload().finally(() => setReady(true));
+  }, [reload, toast]);
+
+  /** Runs an API call; on success reloads, on failure shows the error. */
+  const act = useCallback(async <T,>(fn: () => Promise<T>): Promise<T | null> => {
+    try {
+      const out = await fn();
+      await reload();
+      return out;
+    } catch (err) {
+      fail(err);
+      return null;
+    }
+  }, [fail, reload]);
+
+  const store = useMemo<Store>(() => {
+    const userById = (id: string) => data.people[id] ?? data.tutors.find(t => t.id === id) ?? (data.me?.id === id ? data.me : undefined);
+
+    const signIn = async (email: string, password: string) => {
+      const { token, user } = await api.login(email, password);
+      setToken(token);
+      setDraft(null);
+      setTampered(false);
+      await reload();
+      return toUser(user);
+    };
 
     return {
-      ...state,
-      ready: true,
-      me,
+      ...data,
+      ready,
+      offline,
+      role: data.me?.role ?? null,
       userById,
-      tutors: state.users.filter(u => u.role === 'tutor'),
-      ratings,
+      draft,
       notice,
       toast,
-      signIn: (role, userId) => patch(s => ({ role, userIds: userId ? { ...s.userIds, [role]: userId } : s.userIds })),
-      signOut: () => patch(() => ({ role: null })),
-      updateUser: u => patch(s => ({ users: s.users.map(x => (x.id === u.id ? u : x)) })),
-      setDraft: r => patch(() => ({ draft: r })),
-      requestSession: b => {
-        const booking: Booking = {
-          ...b, id: `b-${Math.floor(Date.now() / 1000) % 100000}`, status: b.tutorId ? 'requested' : 'open',
-          studentConfirmed: false, tutorConfirmed: false, reviewed: false, disputed: false, createdAt: Date.now(),
-        };
-        patch(s => ({ bookings: [booking, ...s.bookings] }));
-        return booking;
+      reload,
+      tampered,
+      signIn,
+      signInDemo: async (role, email) => {
+        try { return await signIn(email ?? DEFAULT_DEMO[role].email, DEMO_PASSWORD); } catch (err) { fail(err); return null; }
       },
-      respond: (id, accept) => {
-        patchBooking(id, () => ({ status: accept ? 'scheduled' : 'declined' }));
-        if (accept) patch(s => {
-          const b = s.bookings.find(x => x.id === id);
-          return { users: s.users.map(u => (u.id === b?.tutorId ? { ...u, activeLoad: (u.activeLoad ?? 0) + 1 } : u)) };
-        });
+      signOut: () => {
+        setToken(null);
+        setDraft(null);
+        setData(d => ({ ...EMPTY, tutors: d.tutors, ratings: d.ratings }));
       },
-      cancel: id => patchBooking(id, () => ({ status: 'cancelled' })),
-      confirmSession: async id => {
-        const s = ref.current!;
-        const b = s.bookings.find(x => x.id === id)!;
-        const asTutor = s.role === 'tutor';
-        const studentConfirmed = b.studentConfirmed || !asTutor;
-        const tutorConfirmed = b.tutorConfirmed || asTutor;
-        const both = studentConfirmed && tutorConfirmed;
-        patchBooking(id, () => ({ studentConfirmed, tutorConfirmed, status: both ? 'attested' : 'completed', summary: b.summary ?? MOCK_SUMMARY }));
-        if (both) {
-          await append({ type: 'attestation', bookingId: id, tutorId: b.tutorId, ts: nowIso(), payload: { course: b.course, confirmedBy: ['student', 'tutor'], durationMin: (b.end - b.start) * 60 } });
-          patch(st => ({ users: st.users.map(u => (u.id === b.tutorId ? { ...u, activeLoad: Math.max(0, (u.activeLoad ?? 1) - 1) } : u)) }));
+      setDraft,
+
+      updateUser: async u => {
+        const me = dataRef.current.me!;
+        const wasCourses: ApiUserCourse[] = [
+          ...(me.coursework ?? []).map(c => ({ course_code: c.course, kind: 'completed' as const, grade: c.grade || null, professor: c.professor || null })),
+          ...(me.enrolled ?? []).map(code => ({ course_code: code, kind: 'enrolled' as const, grade: null, professor: null })),
+        ];
+        const courses: ApiUserCourse[] = u.role === 'tutor'
+          ? [...(u.coursework ?? []).map(c => ({ course_code: c.course, kind: 'completed' as const, grade: c.grade || null, professor: c.professor || null })), ...wasCourses.filter(c => c.kind === 'enrolled')]
+          : [...wasCourses.filter(c => c.kind === 'completed'), ...(u.enrolled ?? []).map(code => ({ course_code: code, kind: 'enrolled' as const, grade: null, professor: null }))];
+        return (await act(async () => {
+          await api.updateMe({ bio: u.bio ?? '', ...(u.modality ? { modality: MODALITY_OUT[u.modality] } : {}), tags: u.topics ?? [] });
+          await api.setCourses(courses);
+          await api.setAvailability(keysToBlocks(u.availability ?? []));
+          return true;
+        })) ?? false;
+      },
+
+      submitRequest: async r => {
+        try {
+          // Editing a request replaces the earlier one, so it doesn't linger in the match queue.
+          if (r.requestId) await api.cancelRequest(r.requestId).catch(() => undefined);
+          const created = await api.createRequest({
+            course_code: r.course,
+            tags: r.tags,
+            windows: [{ day_of_week: dowOf(r.day), start_min: r.start * 60, end_min: r.end * 60 }],
+            description: joinDescription(r.topic, r.notes),
+            raw_text: r.raw || undefined,
+            modality: REQUEST_MODALITY_OUT[r.mode],
+          });
+          const id = String(created.id);
+          setDraft({ ...r, requestId: id });
+          await reload();
+          return id;
+        } catch (err) {
+          fail(err);
+          return null;
         }
       },
-      submitReview: async (id, rating, comment, tags) => {
-        const s = ref.current!;
-        const b = s.bookings.find(x => x.id === id)!;
-        const student = s.users.find(u => u.id === b.studentId)!;
-        const [first, last] = student.name.split(' ');
-        await append({ type: 'review', bookingId: id, tutorId: b.tutorId, ts: nowIso(), payload: { course: b.course, rating, comment, reviewer: `${first} ${last?.[0] ?? ''}.`, ...(tags.length ? { tags } : {}) } });
-        patchBooking(id, () => ({ reviewed: true }));
-      },
-      fileDispute: async (bookingId, reason, details) => {
-        const s = ref.current!;
-        const b = s.bookings.find(x => x.id === bookingId)!;
-        const d: Dispute = { id: `d-${Date.now() % 100000}`, bookingId, filedBy: s.userIds[s.role!], reason, details, status: 'open', createdAt: Date.now() };
-        patch(st => ({ disputes: [d, ...st.disputes] }));
-        patchBooking(bookingId, () => ({ disputed: true }));
-        await append({ type: 'dispute', bookingId, tutorId: b.tutorId, ts: nowIso(), payload: { reason, filedBy: s.role! } });
-      },
-      resolveDispute: async (id, outcome) => {
-        const d = ref.current!.disputes.find(x => x.id === id)!;
-        const b = ref.current!.bookings.find(x => x.id === d.bookingId)!;
-        patch(st => ({ disputes: st.disputes.map(x => (x.id === id ? { ...x, status: 'resolved', outcome } : x)) }));
-        await append({ type: 'resolution', bookingId: d.bookingId, tutorId: b.tutorId, ts: nowIso(), payload: { outcome, resolvedBy: 'Learning Center' } });
-      },
-      assignTutor: (bookingId, tutorId, score) => patchBooking(bookingId, () => ({ tutorId, status: 'requested', matchScore: score })),
-      tamper: (seq, mode) => patch(s => {
-        const backup = s.ledgerBackup ?? s.ledger;
-        if (mode === 'delete') return { ledgerBackup: backup, ledger: s.ledger.filter(e => e.seq !== seq) };
-        return {
-          ledgerBackup: backup,
-          ledger: s.ledger.map(e => (e.seq === seq
-            ? { ...e, payload: e.type === 'review' ? { ...e.payload, rating: 1, comment: 'Edited: this tutor was terrible.' } : { ...e.payload, durationMin: 180 } }
-            : e)),
-        };
-      }),
-      restoreLedger: () => patch(s => ({ ledger: s.ledgerBackup ?? s.ledger, ledgerBackup: null })),
-      resetDemo: async () => { const f = await freshState(); setState({ ...f, role: ref.current?.role ?? null }); },
-    };
-  }, [state, notice, toast]);
 
-  if (!store) return <div className="booting"><span className="brandmark">v.</span>Building the reputation ledger…</div>;
+      requestSession: async (requestId, tutorId, day, start, hours) => {
+        const booked = await act(() => api.book({
+          request_id: Number(requestId), tutor_id: Number(tutorId), start_at: nextOccurrence(day, start), duration_min: hours * 60,
+        }));
+        if (booked) setDraft(null);
+        return booked !== null;
+      },
+
+      respond: async (id, accept) => (await act(() => api.transition(id, accept ? 'accept' : 'decline'))) !== null,
+      confirmTime: async id => (await act(() => api.transition(id, 'confirm'))) !== null,
+
+      cancel: async b => (await act(async () => {
+        if (b.status === 'open') return api.cancelRequest(b.requestId);
+        await api.transition(b.id, 'cancel');
+        // The student is withdrawing, not choosing another tutor: close the request too.
+        if (dataRef.current.me?.id === b.studentId) await api.cancelRequest(b.requestId).catch(() => undefined);
+        return true;
+      })) !== null,
+
+      confirmSession: async id => {
+        const out = await act(() => api.attest(id));
+        return out ? (out.waiting_on ? 'waiting' : 'attested') : null;
+      },
+      submitReview: async (id, rating, comment) => (await act(() => api.review(id, rating, comment))) !== null,
+      writeSummary: async (id, notes) => (await act(() => api.summary(id, notes))) !== null,
+      fileDispute: async (bookingId, target, reason, details) => (await act(() => api.fileDispute(bookingId, target, `${reason}: ${details}`))) !== null,
+      resolveDispute: async (id, outcome, note) => (await act(() => api.resolveDispute(id, outcome, note))) !== null,
+
+      assignTutor: async (b, tutorId) => (await act(() => api.assign({
+        request_id: Number(b.requestId), tutor_id: Number(tutorId), start_at: nextOccurrence(b.day, Math.floor(b.start)), duration_min: 60,
+      }))) !== null,
+
+      verify: async () => {
+        try { return toVerify(await api.verify()); } catch (err) { fail(err); return null; }
+      },
+      tamper: async (seq, mode) => {
+        try {
+          const out = await api.tamper(mode === 'bypass' ? { seq, mode, rating: 1, comment: 'Edited: this tutor was terrible.' } : { seq, mode, rating: 1 });
+          if (mode === 'bypass') setTampered(true);
+          await reload();
+          return out.database_error ?? '';
+        } catch (err) { fail(err); return null; }
+      },
+      restoreLedger: async () => {
+        const ok = (await act(() => api.restoreTamper())) !== null;
+        if (ok) setTampered(false);
+        return ok;
+      },
+    };
+  }, [data, ready, offline, draft, notice, tampered, toast, reload, act, fail, setDraft]);
+
+  if (!ready) return <div className="booting"><span className="brandmark">v.</span>Connecting to Vouch…</div>;
   return <Ctx.Provider value={store}>{children}</Ctx.Provider>;
 }
 

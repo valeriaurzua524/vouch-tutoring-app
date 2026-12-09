@@ -3,7 +3,7 @@ import { BookOpen, ChevronRight, Clock3, Info, Loader2, Sparkles, Wand2 } from '
 import type { Day, HelpRequest } from '../types';
 import { COURSES, courseByCode, DAY_NAMES, DAYS, HOURS } from '../data/seed';
 import { parseRequest } from '../lib/intake';
-import { fmtHour } from '../lib/format';
+import { fmtHour, topicLabel } from '../lib/format';
 import { go, useStore } from '../lib/store';
 import { PageHead } from '../components/ui';
 
@@ -14,25 +14,33 @@ const EXAMPLES = [
 ];
 
 export function RequestHelp() {
-  const { me, draft, setDraft, requestSession, toast } = useStore();
+  const { me, draft, submitRequest, toast } = useStore();
   const [raw, setRaw] = useState('');
   const [parsing, setParsing] = useState(false);
   const [detected, setDetected] = useState<string[]>([]);
+  const [fromPast, setFromPast] = useState<string[]>([]);
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<HelpRequest>(() => draft ?? {
-    raw: '', course: me?.enrolled?.[0] ?? 'CS 2400', topic: '', tags: [], day: 'Thu', start: 15, end: 17,
+    raw: '', course: me?.enrolled?.[0] ?? COURSES[0]?.code ?? 'CS 2400', topic: '', tags: [], day: 'Thu', start: 15, end: 17,
     mode: 'Either', urgency: 'This week', notes: '',
   });
   const course = courseByCode(form.course);
   const set = <K extends keyof HelpRequest>(k: K, v: HelpRequest[K]) => { setForm(f => ({ ...f, [k]: v })); setError(''); };
 
   const runParse = async (text: string) => {
-    if (!text.trim()) return;
+    if (text.trim().length < 3) return;
     setParsing(true);
-    const { fields, detected } = await parseRequest(text, form.course);
-    setForm(f => ({ ...f, ...fields, tags: fields.tags ?? (fields.course && fields.course !== f.course ? [] : f.tags) }));
-    setDetected(detected);
-    setParsing(false);
+    try {
+      const { fields, detected, fromPastSessions } = await parseRequest(text);
+      setForm(f => ({ ...f, ...fields, tags: fields.tags ?? (fields.course && fields.course !== f.course ? [] : f.tags) }));
+      setDetected(detected);
+      setFromPast(fromPastSessions);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Couldn’t read that. Fill in the details below instead.');
+    } finally {
+      setParsing(false);
+    }
   };
 
   useEffect(() => {
@@ -49,18 +57,23 @@ export function RequestHelp() {
     return '';
   };
 
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
+  /** Saves the request on the server; matching and manual assignment both start from it. */
+  const save = async () => {
     const v = validate();
-    if (v) return setError(v);
-    setDraft({ ...form, raw });
-    go('matches');
+    if (v) { setError(v); return null; }
+    setSaving(true);
+    const id = await submitRequest({ ...form, raw });
+    setSaving(false);
+    return id;
   };
 
-  const manual = () => {
-    const v = validate();
-    if (v) return setError(v);
-    requestSession({ studentId: me!.id, tutorId: '', course: form.course, topic: form.topic, tags: form.tags, day: form.day, start: form.start, end: form.end, mode: form.mode, notes: form.notes });
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (await save()) go('matches');
+  };
+
+  const manual = async () => {
+    if (!(await save())) return;
     toast('Sent to the Learning Center. A coordinator will match you.');
     go('sessions');
   };
@@ -84,6 +97,7 @@ export function RequestHelp() {
         {detected.length > 0 && !parsing && (
           <div className="detected" role="status">
             <Sparkles size={14} /> Filled in <strong>{detected.join(', ')}</strong>. Check below and adjust anything that’s off.
+            {fromPast.length > 0 && <> Added <strong>{fromPast.map(topicLabel).join(', ')}</strong> from your earlier session notes.</>}
           </div>
         )}
       </section>
@@ -112,7 +126,7 @@ export function RequestHelp() {
           <legend>Topics <small>(pick any that apply, used for topic overlap)</small></legend>
           <div className="tags selectable">
             {course?.topics.map(t => (
-              <button type="button" key={t} className={form.tags.includes(t) ? 'on' : ''} aria-pressed={form.tags.includes(t)} onClick={() => toggleTag(t)}>{t}</button>
+              <button type="button" key={t} className={form.tags.includes(t) ? 'on' : ''} aria-pressed={form.tags.includes(t)} onClick={() => toggleTag(t)}>{topicLabel(t)}</button>
             ))}
           </div>
         </fieldset>
@@ -139,10 +153,10 @@ export function RequestHelp() {
         </label>
         {error && <p className="fielderror" role="alert">{error}</p>}
         <div className="formfooter">
-          <button type="button" className="textlink" onClick={manual}>Rather have the Learning Center pick for me?</button>
-          <button className="primary" type="submit">See my matches <ChevronRight size={18} /></button>
+          <button type="button" className="textlink" onClick={manual} disabled={saving}>Rather have the Learning Center pick for me?</button>
+          <button className="primary" type="submit" disabled={saving}>{saving ? <><Loader2 size={16} className="spin" /> Saving…</> : <>See my matches <ChevronRight size={18} /></>}</button>
         </div>
-        <p className="formnote"><Clock3 size={14} /> Times are in campus time (Pacific). <Info size={14} /> No personal data leaves this demo.</p>
+        <p className="formnote"><Clock3 size={14} /> Times are in campus time (Pacific). <Info size={14} /> Your request is saved to Vouch so tutors and the Learning Center can see it.</p>
       </form>
     </main>
   );
